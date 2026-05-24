@@ -29,8 +29,20 @@ object NetworkModule {
     @Provides
     @Singleton
     fun provideDiscoveryManager(
-        @ApplicationContext context: Context
-    ): DiscoveryManager = DiscoveryManager(context)
+        @ApplicationContext context: Context,
+        userDao: UserDao,
+        connectionManager: ConnectionManager,
+        preferencesManager: PreferencesManager
+    ): DiscoveryManager {
+        // DiscoveryManager now needs userDao and connectionManager for its
+        // TCP-ping-known-peers fallback (office AP isolation workaround).
+        // It also needs PreferencesManager for building heartbeat packets
+        // during subnet scanning; we inject it via setter to avoid a circular
+        // Hilt dependency (ConnectionManager → PreferencesManager already exists).
+        val dm = DiscoveryManager(context, userDao, connectionManager)
+        dm.setPreferencesManager(preferencesManager)
+        return dm
+    }
 
     @Provides
     @Singleton

@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import timber.log.Timber
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -27,6 +28,7 @@ import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
+import java.net.Socket
 import java.util.Collections
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -50,6 +52,7 @@ class PresenceManager @Inject constructor(
     private var heartbeatJob: Job? = null
     private var listenerJob: Job?  = null
     private var cleanupJob: Job?   = null
+    private var unicastJob: Job?   = null   // NEW: unicast heartbeat to known peers
 
     @Volatile private var tcpPort: Int = Constants.TCP_PORT
 
@@ -65,8 +68,8 @@ class PresenceManager @Inject constructor(
         this.tcpPort = tcpPort
         try {
             listenerSocket = DatagramSocket(null).apply {
-                reuseAddress     = true
-                soTimeout        = 10_000
+                reuseAddress      = true
+                soTimeout         = 10_000
                 receiveBufferSize = 64 * 1024
                 bind(InetSocketAddress(Constants.UDP_PORT))
             }
@@ -75,6 +78,7 @@ class PresenceManager @Inject constructor(
             startHeartbeatBroadcaster()
             startHeartbeatListener()
             startCleanupJob()
+            startUnicastHeartbeat()   // NEW
 
             val localIp   = getLocalIpAddress()
             val isHotspot = isHotspotHost()
@@ -85,8 +89,8 @@ class PresenceManager @Inject constructor(
     }
 
     fun stop() {
-        heartbeatJob?.cancel(); listenerJob?.cancel(); cleanupJob?.cancel()
-        heartbeatJob = null; listenerJob = null; cleanupJob = null
+        heartbeatJob?.cancel(); listenerJob?.cancel(); cleanupJob?.cancel(); unicastJob?.cancel()
+        heartbeatJob = null; listenerJob = null; cleanupJob = null; unicastJob = null
         try { listenerSocket?.close() } catch (_: Exception) {}
         try { senderSocket?.close()   } catch (_: Exception) {}
         listenerSocket = null; senderSocket = null
@@ -101,16 +105,11 @@ class PresenceManager @Inject constructor(
     //  Network topology helpers
     // =========================================================================
 
-    /**
-     * Hotspot AP mode detect করে।
-     * WifiManager IP = 0 কিন্তু wlan/ap interface এ IP আছে = hotspot host।
-     */
     private fun isHotspotHost(): Boolean {
         try {
             @Suppress("DEPRECATION")
             val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-            if ((wm.connectionInfo?.ipAddress ?: 0) != 0) return false  // WiFi client
-
+            if ((wm.connectionInfo?.ipAddress ?: 0) != 0) return false
             val prefixes = listOf("wlan", "ap", "swlan", "softap")
             val ifaces   = Collections.list(NetworkInterface.getNetworkInterfaces()) ?: return false
             for (iface in ifaces) {
@@ -128,14 +127,12 @@ class PresenceManager @Inject constructor(
     }
 
     /**
-     * সব active IPv4 broadcast address বের করে।
+     * Returns all IPv4 broadcast addresses for active interfaces.
+     * Falls back to 255.255.255.255 if none found.
      *
-     * কেন সব interface এর broadcast দরকার:
-     *   - Hotspot host: wlan0/ap0 এ 10.51.10.x subnet → broadcast 10.51.10.255
-     *   - WiFi client: wlan0 এ 192.168.x.x → broadcast 192.168.x.255
-     *   - উভয় ক্ষেত্রে সব interface এ broadcast করলে সব peer পাবে
-     *
-     * Fallback: 255.255.255.255 (limited broadcast, সবসময় কাজ করে)
+     * NOTE: On AP-isolated office routers the broadcast packets are dropped
+     * by the AP before reaching other clients. That is why we also send
+     * unicast heartbeats to known peers (see startUnicastHeartbeat).
      */
     private fun getAllBroadcastAddresses(): List<String> {
         val results = mutableListOf<String>()
@@ -149,10 +146,7 @@ class PresenceManager @Inject constructor(
                     if (addr.isLoopbackAddress || addr.isLinkLocalAddress) continue
                     val broadcast = ia.broadcast ?: continue
                     val bs = broadcast.hostAddress ?: continue
-                    if (bs !in results) {
-                        results.add(bs)
-                        Timber.v("Broadcast addr: $bs (iface=${iface.name})")
-                    }
+                    if (bs !in results) results.add(bs)
                 }
             }
         } catch (e: Exception) {
@@ -165,14 +159,14 @@ class PresenceManager @Inject constructor(
     fun getLocalIpAddress(): String? = getBestLocalIpAddress()
 
     // =========================================================================
-    //  Heartbeat broadcaster
+    //  Heartbeat broadcaster (broadcast — works on home/hotspot, may fail in office)
     // =========================================================================
 
     private fun startHeartbeatBroadcaster() {
         heartbeatJob = scope.launch {
             while (isActive) {
                 try { broadcastHeartbeat() }
-                catch (e: Exception) { Timber.e(e, "Heartbeat error") }
+                catch (e: Exception) { Timber.e(e, "Broadcast heartbeat error") }
                 delay(Constants.HEARTBEAT_INTERVAL_MS)
             }
         }
@@ -180,34 +174,144 @@ class PresenceManager @Inject constructor(
 
     private suspend fun broadcastHeartbeat() {
         val socket = senderSocket ?: return
-        val myId   = preferencesManager.getDeviceUuid()
-        val myName = preferencesManager.getDeviceName()
-
-        val heartbeat = HeartbeatMessage(
-            senderId   = myId,
-            deviceName = myName,
-            tcpPort    = tcpPort
-        )
-        val json  = com.ipphone.network.protocol.protocolJson
-            .encodeToString(HeartbeatMessage.serializer(), heartbeat)
-        val bytes = json.toByteArray(Charsets.UTF_8)
-
-        // সব broadcast address এ পাঠাই — hotspot + regular WiFi উভয়ই cover করে
+        val bytes  = buildHeartbeatBytes() ?: return
         val targets = getAllBroadcastAddresses()
         for (addr in targets) {
             try {
                 socket.send(
                     DatagramPacket(bytes, bytes.size, InetAddress.getByName(addr), Constants.UDP_PORT)
                 )
-                Timber.v("Heartbeat → $addr")
+                Timber.v("Broadcast heartbeat → $addr")
             } catch (e: Exception) {
-                Timber.w("Heartbeat failed on $addr: ${e.message}")
+                Timber.w("Broadcast failed on $addr: ${e.message}")
             }
         }
     }
 
     // =========================================================================
-    //  Heartbeat listener
+    //  NEW: Unicast heartbeat to known peers (fixes AP-isolated office routers)
+    //
+    //  When AP isolation is active, broadcast UDP packets are dropped by the
+    //  access point before they reach other clients. However, directed unicast
+    //  UDP packets (sent to a specific IP) ARE routed correctly because they
+    //  travel through the AP's normal L3 routing path.
+    //
+    //  Strategy:
+    //    1. Every HEARTBEAT_INTERVAL_MS we look up all known users in the DB
+    //       that have a stored IP address.
+    //    2. We send a unicast UDP heartbeat directly to each IP:UDP_PORT.
+    //    3. If UDP is also blocked (some enterprise firewalls block all UDP),
+    //       we fall back to a TCP "ping" — we open a short-lived TCP connection
+    //       to the peer's TCP port and send our HeartbeatMessage, then rely on
+    //       ConnectionManager's normal handshake to record the response.
+    // =========================================================================
+
+    private fun startUnicastHeartbeat() {
+        unicastJob = scope.launch {
+            // Initial delay so the DB has time to populate
+            delay(3_000)
+            while (isActive) {
+                try { sendUnicastHeartbeats() }
+                catch (e: Exception) { Timber.e(e, "Unicast heartbeat error") }
+                delay(Constants.HEARTBEAT_INTERVAL_MS)
+            }
+        }
+    }
+
+    private suspend fun sendUnicastHeartbeats() {
+        val knownUsers = withContext(Dispatchers.IO) {
+            try { userDao.getAllKnownUsers() } catch (e: Exception) {
+                Timber.e(e, "getUsersWithIp failed"); emptyList()
+            }
+        }
+        if (knownUsers.isEmpty()) return
+
+        val bytes  = buildHeartbeatBytes() ?: return
+        val socket = senderSocket
+
+        for (user in knownUsers) {
+            val ip = user.ipAddress ?: continue
+            if (ip.isBlank()) continue
+
+            // 1. Try unicast UDP first (cheap, stateless)
+            var udpOk = false
+            if (socket != null && !socket.isClosed) {
+                try {
+                    socket.send(
+                        DatagramPacket(
+                            bytes, bytes.size,
+                            InetAddress.getByName(ip),
+                            Constants.UDP_PORT
+                        )
+                    )
+                    udpOk = true
+                    Timber.v("Unicast UDP heartbeat → $ip:${Constants.UDP_PORT}")
+                } catch (e: Exception) {
+                    Timber.v("Unicast UDP failed → $ip: ${e.message}")
+                }
+            }
+
+            // 2. If UDP likely failed (or to ensure TCP connection is alive for
+            //    AP-isolated environments where UDP may be blocked at L4),
+            //    send a TCP heartbeat. We only do this when the device is NOT
+            //    already considered online via the regular broadcast path, to
+            //    avoid unnecessary connection churn for home/hotspot users.
+            if (!udpOk || !_onlineDevices.value.contains(user.uuid)) {
+                val port = if (user.tcpPort > 0) user.tcpPort else Constants.TCP_PORT
+                sendTcpHeartbeat(user.uuid, ip, port)
+            }
+        }
+    }
+
+    /**
+     * Opens a TCP connection to the peer (or reuses an existing one via
+     * ConnectionManager) and sends a HeartbeatMessage. The peer's
+     * ConnectionManager will receive it and dispatch it to MessagingEngine
+     * which calls handleHeartbeat → updates last-seen.
+     *
+     * On our side, ConnectionManager.readFromConnection will receive the
+     * peer's handshake HeartbeatMessage and emit it on incomingMessages,
+     * which MessagingEngine then handles, causing us to mark the peer online.
+     */
+    private suspend fun sendTcpHeartbeat(deviceId: String, ip: String, port: Int) {
+        try {
+            val sent = connectionManager.sendMessage(
+                deviceId,
+                HeartbeatMessage(
+                    senderId   = preferencesManager.getDeviceUuid(),
+                    deviceName = preferencesManager.getDeviceName(),
+                    tcpPort    = tcpPort
+                )
+            )
+            if (sent) {
+                // Mark online immediately — TCP delivery is a reliable presence signal
+                lastSeenTimestamps[deviceId] = System.currentTimeMillis()
+                lastKnownIp[deviceId] = ip
+                _onlineDevices.update { it + deviceId }
+                Timber.d("TCP heartbeat delivered → $deviceId @ $ip:$port")
+            } else {
+                Timber.v("TCP heartbeat failed → $deviceId @ $ip:$port")
+            }
+        } catch (e: Exception) {
+            Timber.v("TCP heartbeat exception → $deviceId: ${e.message}")
+        }
+    }
+
+    private suspend fun buildHeartbeatBytes(): ByteArray? {
+        return try {
+            val myId   = preferencesManager.getDeviceUuid()
+            val myName = preferencesManager.getDeviceName()
+            val msg    = HeartbeatMessage(senderId = myId, deviceName = myName, tcpPort = tcpPort)
+            val json   = com.ipphone.network.protocol.protocolJson
+                .encodeToString(HeartbeatMessage.serializer(), msg)
+            json.toByteArray(Charsets.UTF_8)
+        } catch (e: Exception) {
+            Timber.e(e, "buildHeartbeatBytes failed"); null
+        }
+    }
+
+    // =========================================================================
+    //  Heartbeat listener (receives both broadcast and unicast UDP)
     // =========================================================================
 
     private fun startHeartbeatListener() {
