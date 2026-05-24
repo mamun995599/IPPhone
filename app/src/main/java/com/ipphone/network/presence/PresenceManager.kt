@@ -8,6 +8,7 @@ import com.ipphone.data.local.datastore.PreferencesManager
 import com.ipphone.network.connection.ConnectionManager
 import com.ipphone.network.protocol.HeartbeatMessage
 import com.ipphone.utils.Constants
+import com.ipphone.utils.getBestLocalIpAddress
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -22,6 +23,7 @@ import kotlinx.coroutines.launch
 import timber.log.Timber
 import java.net.DatagramPacket
 import java.net.DatagramSocket
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
@@ -36,85 +38,141 @@ class PresenceManager @Inject constructor(
     private val userDao: UserDao,
     private val connectionManager: ConnectionManager
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope              = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val listenerDispatcher = Dispatchers.IO.limitedParallelism(1)
 
     private val _onlineDevices = MutableStateFlow<Set<String>>(emptySet())
     val onlineDevices: StateFlow<Set<String>> = _onlineDevices.asStateFlow()
 
     private var listenerSocket: DatagramSocket? = null
-    private var senderSocket: DatagramSocket? = null
+    private var senderSocket: DatagramSocket?   = null
 
     private var heartbeatJob: Job? = null
-    private var listenerJob: Job? = null
-    private var cleanupJob: Job? = null
+    private var listenerJob: Job?  = null
+    private var cleanupJob: Job?   = null
 
     @Volatile private var tcpPort: Int = Constants.TCP_PORT
 
     private val lastSeenTimestamps = mutableMapOf<String, Long>()
-    private val lastKnownIp = mutableMapOf<String, String>()
+    private val lastKnownIp        = mutableMapOf<String, String>()
 
-    // ─────────────────────────────────────────────────────────
+    // =========================================================================
     //  Lifecycle
-    // ─────────────────────────────────────────────────────────
+    // =========================================================================
 
     fun start(tcpPort: Int) {
         stop()
         this.tcpPort = tcpPort
         try {
             listenerSocket = DatagramSocket(null).apply {
-                reuseAddress = true
-                soTimeout = 10000
-                bind(InetSocketAddress(Constants.UDP_PORT))
+                reuseAddress     = true
+                soTimeout        = 10_000
                 receiveBufferSize = 64 * 1024
+                bind(InetSocketAddress(Constants.UDP_PORT))
             }
-
             senderSocket = DatagramSocket()
 
             startHeartbeatBroadcaster()
             startHeartbeatListener()
             startCleanupJob()
 
-            Timber.d("PresenceManager started (UDP listen=${Constants.UDP_PORT}, TCP=$tcpPort)")
+            val localIp   = getLocalIpAddress()
+            val isHotspot = isHotspotHost()
+            Timber.d("PresenceManager started | UDP=${Constants.UDP_PORT} TCP=$tcpPort localIP=$localIp hotspot=$isHotspot")
         } catch (e: Exception) {
-            Timber.e(e, "Failed to start PresenceManager")
+            Timber.e(e, "PresenceManager start failed")
         }
     }
 
     fun stop() {
-        heartbeatJob?.cancel()
-        listenerJob?.cancel()
-        cleanupJob?.cancel()
-        heartbeatJob = null
-        listenerJob = null
-        cleanupJob = null
-
+        heartbeatJob?.cancel(); listenerJob?.cancel(); cleanupJob?.cancel()
+        heartbeatJob = null; listenerJob = null; cleanupJob = null
         try { listenerSocket?.close() } catch (_: Exception) {}
-        try { senderSocket?.close() } catch (_: Exception) {}
-        listenerSocket = null
-        senderSocket = null
-
+        try { senderSocket?.close()   } catch (_: Exception) {}
+        listenerSocket = null; senderSocket = null
         _onlineDevices.value = emptySet()
-        lastSeenTimestamps.clear()
-        lastKnownIp.clear()
+        lastSeenTimestamps.clear(); lastKnownIp.clear()
         Timber.d("PresenceManager stopped")
     }
 
-    fun isDeviceOnline(deviceId: String): Boolean =
-        _onlineDevices.value.contains(deviceId)
+    fun isDeviceOnline(deviceId: String): Boolean = _onlineDevices.value.contains(deviceId)
 
-    // ─────────────────────────────────────────────────────────
+    // =========================================================================
+    //  Network topology helpers
+    // =========================================================================
+
+    /**
+     * Hotspot AP mode detect করে।
+     * WifiManager IP = 0 কিন্তু wlan/ap interface এ IP আছে = hotspot host।
+     */
+    private fun isHotspotHost(): Boolean {
+        try {
+            @Suppress("DEPRECATION")
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            if ((wm.connectionInfo?.ipAddress ?: 0) != 0) return false  // WiFi client
+
+            val prefixes = listOf("wlan", "ap", "swlan", "softap")
+            val ifaces   = Collections.list(NetworkInterface.getNetworkInterfaces()) ?: return false
+            for (iface in ifaces) {
+                if (!iface.isUp || iface.isLoopback) continue
+                val name = iface.name.lowercase()
+                if (!prefixes.any { name.startsWith(it) }) continue
+                for (addr in Collections.list(iface.inetAddresses)) {
+                    if (addr !is Inet4Address || addr.isLoopbackAddress || addr.isLinkLocalAddress) continue
+                    val ip = addr.hostAddress ?: continue
+                    if (ip.isNotEmpty()) return true
+                }
+            }
+        } catch (_: Exception) {}
+        return false
+    }
+
+    /**
+     * সব active IPv4 broadcast address বের করে।
+     *
+     * কেন সব interface এর broadcast দরকার:
+     *   - Hotspot host: wlan0/ap0 এ 10.51.10.x subnet → broadcast 10.51.10.255
+     *   - WiFi client: wlan0 এ 192.168.x.x → broadcast 192.168.x.255
+     *   - উভয় ক্ষেত্রে সব interface এ broadcast করলে সব peer পাবে
+     *
+     * Fallback: 255.255.255.255 (limited broadcast, সবসময় কাজ করে)
+     */
+    private fun getAllBroadcastAddresses(): List<String> {
+        val results = mutableListOf<String>()
+        try {
+            val ifaces = Collections.list(NetworkInterface.getNetworkInterfaces()) ?: emptyList()
+            for (iface in ifaces) {
+                if (!iface.isUp || iface.isLoopback) continue
+                for (ia in iface.interfaceAddresses) {
+                    val addr = ia.address
+                    if (addr !is Inet4Address) continue
+                    if (addr.isLoopbackAddress || addr.isLinkLocalAddress) continue
+                    val broadcast = ia.broadcast ?: continue
+                    val bs = broadcast.hostAddress ?: continue
+                    if (bs !in results) {
+                        results.add(bs)
+                        Timber.v("Broadcast addr: $bs (iface=${iface.name})")
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Timber.e(e, "getAllBroadcastAddresses failed")
+        }
+        if (results.isEmpty()) results.add("255.255.255.255")
+        return results
+    }
+
+    fun getLocalIpAddress(): String? = getBestLocalIpAddress()
+
+    // =========================================================================
     //  Heartbeat broadcaster
-    // ─────────────────────────────────────────────────────────
+    // =========================================================================
 
     private fun startHeartbeatBroadcaster() {
         heartbeatJob = scope.launch {
             while (isActive) {
-                try {
-                    broadcastHeartbeat()
-                } catch (e: Exception) {
-                    Timber.e(e, "Heartbeat broadcast error")
-                }
+                try { broadcastHeartbeat() }
+                catch (e: Exception) { Timber.e(e, "Heartbeat error") }
                 delay(Constants.HEARTBEAT_INTERVAL_MS)
             }
         }
@@ -134,19 +192,23 @@ class PresenceManager @Inject constructor(
             .encodeToString(HeartbeatMessage.serializer(), heartbeat)
         val bytes = json.toByteArray(Charsets.UTF_8)
 
-        val broadcastAddress = getBroadcastAddress() ?: return
-        val packet = DatagramPacket(
-            bytes, bytes.size,
-            InetAddress.getByName(broadcastAddress),
-            Constants.UDP_PORT
-        )
-
-        socket.send(packet)
+        // সব broadcast address এ পাঠাই — hotspot + regular WiFi উভয়ই cover করে
+        val targets = getAllBroadcastAddresses()
+        for (addr in targets) {
+            try {
+                socket.send(
+                    DatagramPacket(bytes, bytes.size, InetAddress.getByName(addr), Constants.UDP_PORT)
+                )
+                Timber.v("Heartbeat → $addr")
+            } catch (e: Exception) {
+                Timber.w("Heartbeat failed on $addr: ${e.message}")
+            }
+        }
     }
 
-    // ─────────────────────────────────────────────────────────
+    // =========================================================================
     //  Heartbeat listener
-    // ─────────────────────────────────────────────────────────
+    // =========================================================================
 
     private fun startHeartbeatListener() {
         listenerJob = scope.launch(listenerDispatcher) {
@@ -155,7 +217,6 @@ class PresenceManager @Inject constructor(
                 try {
                     val socket = listenerSocket ?: break
                     val packet = DatagramPacket(buf, buf.size)
-
                     socket.receive(packet)
 
                     val json = String(packet.data, 0, packet.length, Charsets.UTF_8)
@@ -167,10 +228,10 @@ class PresenceManager @Inject constructor(
                     val senderIp = packet.address.hostAddress ?: continue
                     handleHeartbeat(heartbeat, senderIp)
 
-                } catch (e: java.net.SocketTimeoutException) {
+                } catch (_: java.net.SocketTimeoutException) {
                     continue
                 } catch (e: Exception) {
-                    if (isActive) Timber.e(e, "Error receiving UDP heartbeat")
+                    if (isActive) Timber.e(e, "UDP receive error")
                 }
             }
         }
@@ -191,50 +252,40 @@ class PresenceManager @Inject constructor(
         val portChanged = storedPort > 0   && storedPort != heartbeat.tcpPort
 
         if (ipChanged || portChanged) {
-            Timber.d(
-                "IP/port change detected for $deviceId " +
-                        "(old=$storedIp:$storedPort new=$senderIp:${heartbeat.tcpPort}) — " +
-                        "closing stale connection"
-            )
+            Timber.d("IP/port changed for $deviceId: old=$storedIp:$storedPort new=$senderIp:${heartbeat.tcpPort} — closing stale connection")
             connectionManager.closeConnection(deviceId)
         }
 
         if (dbUser != null) {
-            // Update existing row with latest IP + port
             userDao.updatePresence(deviceId, senderIp, heartbeat.tcpPort)
         } else {
-            // FIX: Device not yet in DB — insert a minimal placeholder so
-            // ConnectionManager can look up IP+port for outbound connections.
-            // Without this, getUserById() returns null → createConnection()
-            // returns null → every send attempt fails with a silent null return
-            // even though the device is reachable.
-            val newUser = UserEntity(
-                uuid         = deviceId,
-                deviceName   = heartbeat.deviceName,
-                profileImage = null,
-                ipAddress    = senderIp,
-                tcpPort      = heartbeat.tcpPort,
-                pairingState = "NONE",
-                isBlocked    = false,
-                blockedAt    = null,
-                pairedAt     = null,
-                lastSeen     = System.currentTimeMillis(),
-                createdAt    = System.currentTimeMillis(),
-                updatedAt    = System.currentTimeMillis()
+            userDao.insert(
+                UserEntity(
+                    uuid         = deviceId,
+                    deviceName   = heartbeat.deviceName,
+                    profileImage = null,
+                    ipAddress    = senderIp,
+                    tcpPort      = heartbeat.tcpPort,
+                    pairingState = "NONE",
+                    isBlocked    = false,
+                    blockedAt    = null,
+                    pairedAt     = null,
+                    lastSeen     = System.currentTimeMillis(),
+                    createdAt    = System.currentTimeMillis(),
+                    updatedAt    = System.currentTimeMillis()
+                )
             )
-            userDao.insert(newUser)
-            Timber.d("Inserted placeholder user from heartbeat: $deviceId @ $senderIp:${heartbeat.tcpPort}")
+            Timber.d("New user from heartbeat: $deviceId @ $senderIp:${heartbeat.tcpPort}")
         }
 
         lastKnownIp[deviceId] = senderIp
         _onlineDevices.update { it + deviceId }
-
         Timber.v("Heartbeat from $deviceId @ $senderIp:${heartbeat.tcpPort}")
     }
 
-    // ─────────────────────────────────────────────────────────
+    // =========================================================================
     //  Cleanup job
-    // ─────────────────────────────────────────────────────────
+    // =========================================================================
 
     private fun startCleanupJob() {
         cleanupJob = scope.launch {
@@ -248,56 +299,14 @@ class PresenceManager @Inject constructor(
                     .map { it.key }
 
                 if (timedOut.isNotEmpty()) {
-                    timedOut.forEach { deviceId ->
-                        lastSeenTimestamps.remove(deviceId)
-                        lastKnownIp.remove(deviceId)
-                        Timber.d("Device timed out (offline): $deviceId")
+                    timedOut.forEach {
+                        lastSeenTimestamps.remove(it)
+                        lastKnownIp.remove(it)
+                        Timber.d("Device timed out: $it")
                     }
                     _onlineDevices.update { it - timedOut.toSet() }
                 }
             }
-        }
-    }
-
-    // ─────────────────────────────────────────────────────────
-    //  Utility
-    // ─────────────────────────────────────────────────────────
-
-    private fun getBroadcastAddress(): String? {
-        return try {
-            val wifiManager = context.applicationContext
-                .getSystemService(Context.WIFI_SERVICE) as WifiManager
-            @Suppress("DEPRECATION")
-            val dhcpInfo = wifiManager.dhcpInfo
-            val host = dhcpInfo.ipAddress or dhcpInfo.netmask.inv()
-            String.format(
-                "%d.%d.%d.%d",
-                host and 0xFF,
-                (host shr 8) and 0xFF,
-                (host shr 16) and 0xFF,
-                (host shr 24) and 0xFF
-            )
-        } catch (e: Exception) {
-            Timber.e(e, "Could not determine broadcast address")
-            "255.255.255.255"
-        }
-    }
-
-    fun getLocalIpAddress(): String? {
-        return try {
-            val interfaces = Collections.list(NetworkInterface.getNetworkInterfaces())
-            for (iface in interfaces) {
-                val addresses = Collections.list(iface.inetAddresses)
-                for (addr in addresses) {
-                    if (!addr.isLoopbackAddress && addr is java.net.Inet4Address) {
-                        return addr.hostAddress
-                    }
-                }
-            }
-            null
-        } catch (e: Exception) {
-            Timber.e(e, "Could not determine local IP address")
-            null
         }
     }
 }
