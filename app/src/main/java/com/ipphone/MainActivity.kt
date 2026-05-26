@@ -171,6 +171,12 @@ class MainActivity : ComponentActivity() {
         permissions.add(Manifest.permission.RECORD_AUDIO)
         permissions.add(Manifest.permission.CAMERA)
         permissions.add(Manifest.permission.MANAGE_OWN_CALLS)
+        permissions.add(Manifest.permission.ACCESS_FINE_LOCATION)
+        permissions.add(Manifest.permission.ACCESS_COARSE_LOCATION)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            permissions.add(Manifest.permission.NEARBY_WIFI_DEVICES)
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             permissions.add(Manifest.permission.BLUETOOTH_CONNECT)

@@ -55,6 +55,7 @@ import com.ipphone.presentation.screens.profile.ProfileScreen
 import com.ipphone.presentation.screens.settings.SettingsScreen
 import com.ipphone.presentation.screens.splash.SplashScreen
 import com.ipphone.presentation.screens.transfer.TransferScreen
+import com.ipphone.presentation.screens.wifidirect.WifiDirectScreen
 import com.ipphone.utils.toFormattedSize
 import kotlinx.coroutines.launch
 import timber.log.Timber
@@ -87,6 +88,7 @@ sealed class Screen(val route: String) {
         fun createRoute(callId: String) = "incoming_call/$callId"
     }
     object ActiveTransfers : Screen("active_transfers")
+    object WifiDirect      : Screen("wifi_direct")
 }
 
 data class BottomNavItem(
@@ -406,6 +408,7 @@ fun AppNavigation(
             composable(Screen.CallLogs.route) { CallLogsScreen(navController = navController) }
             composable(Screen.Blocked.route)  { BlockedScreen(navController = navController) }
             composable(Screen.Settings.route) { SettingsScreen(navController = navController) }
+            composable(Screen.WifiDirect.route) { WifiDirectScreen(navController = navController) }
 
             composable(
                 route = Screen.UserProfile.route,

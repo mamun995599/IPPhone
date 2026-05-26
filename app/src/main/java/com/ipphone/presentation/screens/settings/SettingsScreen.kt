@@ -3,6 +3,7 @@ package com.ipphone.presentation.screens.settings
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -27,8 +28,6 @@ import java.io.File
 /**
  * Convert a raw download-path string (could be a content:// tree URI from SAF
  * or a raw file-system path) into a human-readable label for the Settings row.
- *
- * FIX: Previously the raw URI was displayed which was unreadable to the user.
  */
 private fun friendlyPathLabel(path: String?, context: android.content.Context? = null): String {
     if (path.isNullOrBlank()) return "Default (Downloads folder)"
@@ -36,13 +35,10 @@ private fun friendlyPathLabel(path: String?, context: android.content.Context? =
         val uri = Uri.parse(path)
         when (uri.scheme) {
             "content" -> {
-                // SAF tree URI — try to get the display name via DocumentFile
                 val docName = context?.let {
                     androidx.documentfile.provider.DocumentFile.fromTreeUri(it, uri)?.name
                 }
                 if (docName != null) return docName
-
-                // Fallback: parse the last path component from the encoded path
                 val encoded = uri.lastPathSegment ?: path
                 val decoded = Uri.decode(encoded)
                 decoded.substringAfterLast('/').substringAfterLast(':').ifBlank { decoded }
@@ -66,21 +62,15 @@ fun SettingsScreen(
     var showEditNameDialog by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
 
-    // FIX: Use OpenDocumentTree to let user pick a folder via SAF.
-    // We also persist the URI permission so the app can write there
-    // across reboots.
     val folderPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { uri: Uri? ->
         if (uri != null) {
-            // Persist read+write permission across reboots
             val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
                     Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             try {
                 context.contentResolver.takePersistableUriPermission(uri, flags)
-            } catch (e: Exception) {
-                // Not all URIs support persistable permissions; ignore silently
-            }
+            } catch (_: Exception) {}
             viewModel.setDownloadPath(uri.toString())
         }
     }
@@ -103,15 +93,15 @@ fun SettingsScreen(
                     modifier  = Modifier.fillMaxWidth(),
                     elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
                 ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { 
-                                    navController.navigate(com.ipphone.presentation.navigation.Screen.UserProfile.createRoute(null))
-                                }
-                                .padding(16.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                navController.navigate(com.ipphone.presentation.navigation.Screen.UserProfile.createRoute(null))
+                            }
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Surface(
                             modifier = Modifier
                                 .size(64.dp)
@@ -187,13 +177,13 @@ fun SettingsScreen(
 
             item {
                 SettingsItem(
-                    icon = Icons.Default.Wifi,
-                    title = "Wi-Fi Settings",
+                    icon     = Icons.Default.Wifi,
+                    title    = "Wi-Fi Settings",
                     subtitle = "Open system Wi-Fi configuration",
-                    onClick = {
+                    onClick  = {
                         try {
                             context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
-                        } catch (e: Exception) {
+                        } catch (_: Exception) {
                             context.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS))
                         }
                     }
@@ -202,13 +192,13 @@ fun SettingsScreen(
 
             item {
                 SettingsItem(
-                    icon = Icons.Default.WifiTethering,
-                    title = "Hotspot Settings",
+                    icon     = Icons.Default.WifiTethering,
+                    title    = "Hotspot Settings",
                     subtitle = "Manage mobile hotspot and tethering",
-                    onClick = {
+                    onClick  = {
                         try {
                             context.startActivity(Intent("android.settings.TETHER_SETTINGS"))
-                        } catch (e: Exception) {
+                        } catch (_: Exception) {
                             context.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS))
                         }
                     }
@@ -217,41 +207,29 @@ fun SettingsScreen(
 
             item {
                 SettingsItem(
-                    icon = Icons.Default.SettingsInputAntenna,
-                    title = "Wi-Fi Direct",
-                    subtitle = "Settings > Wi-Fi > 3-dot menu > Wi-Fi Direct",
-                    onClick = {
-                        try {
-                            // Attempt to open Wi-Fi Direct settings directly (supported on some devices)
-                            context.startActivity(Intent("android.settings.WIFI_DIRECT_SETTINGS"))
-                        } catch (e: Exception) {
-                            try {
-                                // Fallback to Wi-Fi settings
-                                context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
-                            } catch (e2: Exception) {
-                                context.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS))
-                            }
-                        }
+                    icon     = Icons.Default.SettingsInputAntenna,
+                    title    = "Wi-Fi Direct",
+                    subtitle = "Discover & connect devices without a router",
+                    onClick  = {
+                        navController.navigate(com.ipphone.presentation.navigation.Screen.WifiDirect.route)
                     }
                 )
             }
 
             item {
                 SettingsToggleItem(
-                    icon     = Icons.Default.NetworkCheck,
-                    title    = "Auto-accept files",
-                    subtitle = "Automatically accept incoming file transfers from paired devices",
-                    checked  = uiState.autoAcceptFiles,
+                    icon            = Icons.Default.NetworkCheck,
+                    title           = "Auto-accept files",
+                    subtitle        = "Automatically accept incoming file transfers from paired devices",
+                    checked         = uiState.autoAcceptFiles,
                     onCheckedChange = { viewModel.setAutoAcceptFiles(it) }
                 )
             }
 
             item {
-                // FIX: Show friendly folder name; tapping opens the SAF folder picker
                 SettingsItem(
-                    icon    = Icons.Default.Folder,
-                    title   = "Download Location",
-                    // FIX: convert raw URI/path → human-readable label
+                    icon     = Icons.Default.Folder,
+                    title    = "Download Location",
                     subtitle = friendlyPathLabel(uiState.downloadPath, context),
                     onClick  = { folderPickerLauncher.launch(null) }
                 )
@@ -268,18 +246,18 @@ fun SettingsScreen(
 
             item {
                 SettingsToggleItem(
-                    icon    = Icons.Default.NotificationsActive,
-                    title   = "Notification Sound",
-                    checked = uiState.notificationSound,
+                    icon            = Icons.Default.NotificationsActive,
+                    title           = "Notification Sound",
+                    checked         = uiState.notificationSound,
                     onCheckedChange = { viewModel.setNotificationSound(it) }
                 )
             }
 
             item {
                 SettingsToggleItem(
-                    icon    = Icons.Default.Vibration,
-                    title   = "Vibrate",
-                    checked = uiState.notificationVibrate,
+                    icon            = Icons.Default.Vibration,
+                    title           = "Vibrate",
+                    checked         = uiState.notificationVibrate,
                     onCheckedChange = { viewModel.setNotificationVibrate(it) }
                 )
             }
@@ -317,44 +295,40 @@ fun SettingsScreen(
                     elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
                 ) {
                     Column(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier            = Modifier.fillMaxWidth(),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Spacer(modifier = Modifier.height(24.dp))
-                        
-                        // App Icon
+
                         Surface(
                             modifier = Modifier.size(80.dp),
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primaryContainer
+                            shape    = CircleShape,
+                            color    = MaterialTheme.colorScheme.primaryContainer
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
-                                    painter = painterResource(id = R.drawable.ic_wifi_calling),
+                                    painter           = painterResource(id = R.drawable.ic_wifi_calling),
                                     contentDescription = null,
-                                    modifier = Modifier.size(48.dp),
-                                    tint = MaterialTheme.colorScheme.primary
+                                    modifier           = Modifier.size(48.dp),
+                                    tint               = MaterialTheme.colorScheme.primary
                                 )
                             }
                         }
 
                         Spacer(modifier = Modifier.height(16.dp))
 
+                        Text(text = "IPPhone", style = MaterialTheme.typography.headlineSmall)
                         Text(
-                            text = "IPPhone",
-                            style = MaterialTheme.typography.headlineSmall
-                        )
-                        Text(
-                            text = "Version 1.0.0",
+                            text  = "Version 1.3.0",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
 
                         Spacer(modifier = Modifier.height(24.dp))
                         HorizontalDivider(
-                            modifier = Modifier.padding(horizontal = 16.dp),
+                            modifier  = Modifier.padding(horizontal = 16.dp),
                             thickness = 0.5.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant
+                            color     = MaterialTheme.colorScheme.outlineVariant
                         )
 
                         SettingsRow(
@@ -373,8 +347,9 @@ fun SettingsScreen(
                             subtitle = "mamun995599@gmail.com",
                             onClick  = {
                                 try {
-                                    val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:mamun995599@gmail.com"))
-                                    context.startActivity(intent)
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:mamun995599@gmail.com"))
+                                    )
                                 } catch (_: Exception) {}
                             }
                         )
@@ -384,12 +359,13 @@ fun SettingsScreen(
                             subtitle = "+8801945120109",
                             onClick  = {
                                 try {
-                                    val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:+8801945120109"))
-                                    context.startActivity(intent)
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_DIAL, Uri.parse("tel:+8801945120109"))
+                                    )
                                 } catch (_: Exception) {}
                             }
                         )
-                        
+
                         Spacer(modifier = Modifier.height(8.dp))
                     }
                 }
@@ -397,19 +373,18 @@ fun SettingsScreen(
 
             item {
                 Box(
-                    modifier = Modifier
+                    modifier         = Modifier
                         .fillMaxWidth()
                         .padding(top = 24.dp, bottom = 16.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "Made with ❤️ in Bangladesh",
+                        text  = "Made with ❤️ in Bangladesh",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
                     )
                 }
             }
-
         }
     }
 
@@ -563,4 +538,3 @@ fun SettingsToggleItem(
         }
     }
 }
-
