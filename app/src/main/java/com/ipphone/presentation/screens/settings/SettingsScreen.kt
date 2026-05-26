@@ -2,6 +2,7 @@ package com.ipphone.presentation.screens.settings
 
 import android.content.Intent
 import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -185,6 +186,57 @@ fun SettingsScreen(
             }
 
             item {
+                SettingsItem(
+                    icon = Icons.Default.Wifi,
+                    title = "Wi-Fi Settings",
+                    subtitle = "Open system Wi-Fi configuration",
+                    onClick = {
+                        try {
+                            context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
+                        } catch (e: Exception) {
+                            context.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS))
+                        }
+                    }
+                )
+            }
+
+            item {
+                SettingsItem(
+                    icon = Icons.Default.WifiTethering,
+                    title = "Hotspot Settings",
+                    subtitle = "Manage mobile hotspot and tethering",
+                    onClick = {
+                        try {
+                            context.startActivity(Intent("android.settings.TETHER_SETTINGS"))
+                        } catch (e: Exception) {
+                            context.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS))
+                        }
+                    }
+                )
+            }
+
+            item {
+                SettingsItem(
+                    icon = Icons.Default.SettingsInputAntenna,
+                    title = "Wi-Fi Direct",
+                    subtitle = "Settings > Wi-Fi > 3-dot menu > Wi-Fi Direct",
+                    onClick = {
+                        try {
+                            // Attempt to open Wi-Fi Direct settings directly (supported on some devices)
+                            context.startActivity(Intent("android.settings.WIFI_DIRECT_SETTINGS"))
+                        } catch (e: Exception) {
+                            try {
+                                // Fallback to Wi-Fi settings
+                                context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
+                            } catch (e2: Exception) {
+                                context.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS))
+                            }
+                        }
+                    }
+                )
+            }
+
+            item {
                 SettingsToggleItem(
                     icon     = Icons.Default.NetworkCheck,
                     title    = "Auto-accept files",
@@ -229,6 +281,24 @@ fun SettingsScreen(
                     title   = "Vibrate",
                     checked = uiState.notificationVibrate,
                     onCheckedChange = { viewModel.setNotificationVibrate(it) }
+                )
+            }
+
+            // ── Privacy ───────────────────────────────────────
+            item {
+                Text(
+                    text     = "Privacy",
+                    style    = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+            }
+
+            item {
+                SettingsItem(
+                    icon     = Icons.Default.Block,
+                    title    = "Blocked Users",
+                    subtitle = "Manage users you have blocked",
+                    onClick  = { navController.navigate(com.ipphone.presentation.navigation.Screen.Blocked.route) }
                 )
             }
 

@@ -6,6 +6,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Backspace
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Phone
@@ -128,6 +129,14 @@ fun DialpadScreen(
                     onClick = {
                         viewModel.dismissOptions()
                         navController.navigate(Screen.Chat.createRoute(targetId))
+                    }
+                )
+                ActionItem(
+                    icon = Icons.Default.AttachFile,
+                    label = "File Transfer",
+                    onClick = {
+                        viewModel.dismissOptions()
+                        navController.navigate(Screen.FileManager.createRoute(targetId))
                     }
                 )
             }

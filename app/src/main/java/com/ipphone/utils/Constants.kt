@@ -15,12 +15,12 @@ object Constants {
     const val PRESENCE_GRACE_PERIOD_MS = 5_000L
 
     // File Transfer
-    // Increased chunk size from 256KB to 1MB for faster LAN transfer
-    const val DEFAULT_CHUNK_SIZE = 1048576    // 1 MB
+    // Increased chunk size to 2MB for faster LAN transfer
+    const val DEFAULT_CHUNK_SIZE = 2097152    // 2 MB
     const val MIN_CHUNK_SIZE     = 65536     // 64 KB
-    const val MAX_CHUNK_SIZE     = 1048576   // 1 MB
-    const val TRANSFER_TIMEOUT_MS = 30_000L
-    const val MAX_RETRY_COUNT    = 3
+    const val MAX_CHUNK_SIZE     = 2097152    // 2 MB
+    const val TRANSFER_TIMEOUT_MS = 60_000L
+    const val MAX_RETRY_COUNT    = 5
 
     // Database
     const val DATABASE_NAME    = "wifi_calling_db"

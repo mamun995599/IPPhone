@@ -27,7 +27,8 @@ import javax.inject.Inject
 @HiltViewModel
 class NavigationViewModel @Inject constructor(
     private val callRepository: CallRepository,
-    private val userRepository: UserRepository
+    private val userRepository: UserRepository,
+    private val fileTransferRepository: com.ipphone.domain.repository.FileTransferRepository
 ) : ViewModel() {
 
     // ── Badge counts ──────────────────────────────────────────
@@ -38,14 +39,26 @@ class NavigationViewModel @Inject constructor(
     private val _unreadMessageCount = MutableStateFlow(0)
     val unreadMessageCount: StateFlow<Int> = _unreadMessageCount.asStateFlow()
 
+    private val _activeTransfers = MutableStateFlow<List<com.ipphone.domain.model.FileTransfer>>(emptyList())
+    val activeTransfers: StateFlow<List<com.ipphone.domain.model.FileTransfer>> = _activeTransfers.asStateFlow()
+
     init {
         observeMissedCalls()
+        observeActiveTransfers()
     }
 
     private fun observeMissedCalls() {
         viewModelScope.launch {
             callRepository.getMissedCallCount().collect { count ->
                 _missedCallCount.value = count
+            }
+        }
+    }
+
+    private fun observeActiveTransfers() {
+        viewModelScope.launch {
+            fileTransferRepository.getActiveTransfers().collect { transfers ->
+                _activeTransfers.value = transfers
             }
         }
     }

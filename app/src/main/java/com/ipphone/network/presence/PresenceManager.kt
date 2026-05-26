@@ -52,12 +52,14 @@ class PresenceManager @Inject constructor(
     private var heartbeatJob: Job? = null
     private var listenerJob: Job?  = null
     private var cleanupJob: Job?   = null
-    private var unicastJob: Job?   = null   // NEW: unicast heartbeat to known peers
+    private var unicastJob: Job?   = null
+    private var tcpObserverJob: Job? = null
 
     @Volatile private var tcpPort: Int = Constants.TCP_PORT
 
     private val lastSeenTimestamps = mutableMapOf<String, Long>()
     private val lastKnownIp        = mutableMapOf<String, String>()
+    private val lastTcpAttempt     = mutableMapOf<String, Long>()
 
     // =========================================================================
     //  Lifecycle
@@ -78,7 +80,8 @@ class PresenceManager @Inject constructor(
             startHeartbeatBroadcaster()
             startHeartbeatListener()
             startCleanupJob()
-            startUnicastHeartbeat()   // NEW
+            startUnicastHeartbeat()
+            startTcpObserver()
 
             val localIp   = getLocalIpAddress()
             val isHotspot = isHotspotHost()
@@ -90,13 +93,30 @@ class PresenceManager @Inject constructor(
 
     fun stop() {
         heartbeatJob?.cancel(); listenerJob?.cancel(); cleanupJob?.cancel(); unicastJob?.cancel()
+        tcpObserverJob?.cancel()
         heartbeatJob = null; listenerJob = null; cleanupJob = null; unicastJob = null
+        tcpObserverJob = null
         try { listenerSocket?.close() } catch (_: Exception) {}
         try { senderSocket?.close()   } catch (_: Exception) {}
         listenerSocket = null; senderSocket = null
         _onlineDevices.value = emptySet()
-        lastSeenTimestamps.clear(); lastKnownIp.clear()
+        lastSeenTimestamps.clear(); lastKnownIp.clear(); lastTcpAttempt.clear()
         Timber.d("PresenceManager stopped")
+    }
+
+    private fun startTcpObserver() {
+        tcpObserverJob = scope.launch {
+            connectionManager.incomingMessages.collect { (senderId, message) ->
+                // Any message received over TCP is a strong presence signal
+                val now = System.currentTimeMillis()
+                lastSeenTimestamps[senderId] = now
+                
+                if (!_onlineDevices.value.contains(senderId)) {
+                    _onlineDevices.update { it + senderId }
+                    Timber.d("Device $senderId online via TCP ${message.type}")
+                }
+            }
+        }
     }
 
     fun isDeviceOnline(deviceId: String): Boolean = _onlineDevices.value.contains(deviceId)
@@ -220,7 +240,11 @@ class PresenceManager @Inject constructor(
 
     private suspend fun sendUnicastHeartbeats() {
         val knownUsers = withContext(Dispatchers.IO) {
-            try { userDao.getAllKnownUsers() } catch (e: Exception) {
+            try {
+                // Heartbeat users seen in the last 7 days to keep the list relevant
+                val weekAgo = System.currentTimeMillis() - (7 * 24 * 60 * 60 * 1000L)
+                userDao.getAllKnownUsers().filter { (it.lastSeen ?: 0) > weekAgo }
+            } catch (e: Exception) {
                 Timber.e(e, "getUsersWithIp failed"); emptyList()
             }
         }
@@ -228,13 +252,13 @@ class PresenceManager @Inject constructor(
 
         val bytes  = buildHeartbeatBytes() ?: return
         val socket = senderSocket
+        val now    = System.currentTimeMillis()
 
         for (user in knownUsers) {
             val ip = user.ipAddress ?: continue
             if (ip.isBlank()) continue
 
             // 1. Try unicast UDP first (cheap, stateless)
-            var udpOk = false
             if (socket != null && !socket.isClosed) {
                 try {
                     socket.send(
@@ -244,22 +268,25 @@ class PresenceManager @Inject constructor(
                             Constants.UDP_PORT
                         )
                     )
-                    udpOk = true
                     Timber.v("Unicast UDP heartbeat → $ip:${Constants.UDP_PORT}")
                 } catch (e: Exception) {
                     Timber.v("Unicast UDP failed → $ip: ${e.message}")
                 }
             }
 
-            // 2. If UDP likely failed (or to ensure TCP connection is alive for
-            //    AP-isolated environments where UDP may be blocked at L4),
-            //    send a TCP heartbeat. We only do this when the device is NOT
-            //    already considered online via the regular broadcast path, to
-            //    avoid unnecessary connection churn for home/hotspot users.
-            if (!udpOk || !_onlineDevices.value.contains(user.uuid)) {
+            // 2. TCP Fallback (for AP isolation where UDP might be blocked)
+            // Throttled to once every 30s per device to avoid hammering offline peers.
+            val lastTcp = lastTcpAttempt[user.uuid] ?: 0L
+            val shouldTryTcp = !_onlineDevices.value.contains(user.uuid) && (now - lastTcp > 30_000L)
+
+            if (shouldTryTcp) {
+                lastTcpAttempt[user.uuid] = now
                 val port = if (user.tcpPort > 0) user.tcpPort else Constants.TCP_PORT
                 sendTcpHeartbeat(user.uuid, ip, port)
             }
+
+            // Stagger unicast packets to avoid network bursts
+            delay(20)
         }
     }
 

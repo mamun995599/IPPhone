@@ -17,7 +17,18 @@ import androidx.compose.material.icons.outlined.Radar
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.material.icons.filled.Sync
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -60,7 +71,6 @@ sealed class Screen(val route: String) {
     object UserProfile : Screen("profile/{userId}") {
         fun createRoute(userId: String?) = "profile/${userId ?: "me"}"
     }
-
     object Chat : Screen("chat/{userId}") {
         fun createRoute(userId: String) = "chat/$userId"
     }
@@ -76,6 +86,7 @@ sealed class Screen(val route: String) {
     object IncomingCall : Screen("incoming_call/{callId}") {
         fun createRoute(callId: String) = "incoming_call/$callId"
     }
+    object ActiveTransfers : Screen("active_transfers")
 }
 
 data class BottomNavItem(
@@ -110,12 +121,11 @@ fun AppNavigation(
 
     val missedCallCount      by navigationViewModel.missedCallCount.collectAsState()
     val unreadMessageCount   by navigationViewModel.unreadMessageCount.collectAsState()
+    val activeTransfers      by navigationViewModel.activeTransfers.collectAsState()
 
     val scope = rememberCoroutineScope()
 
     var lastNavigatedCallId by remember { mutableStateOf<String?>(null) }
-
-    // ── Global pairing dialog removed ──────
 
     // ── Call state observer ───────────────────────────────────
     LaunchedEffect(Unit) {
@@ -198,7 +208,7 @@ fun AppNavigation(
         AlertDialog(
             onDismissRequest = { },
             title = { Text("Incoming File Transfer") },
-            text  = {
+            text = {
                 Text(
                     "${offer.files.size} file(s) · ${offer.totalSize.toFormattedSize()}\n" +
                             "from a paired device"
@@ -240,7 +250,7 @@ fun AppNavigation(
         BottomNavItem(Screen.Nearby,   "Nearby",   Icons.Filled.Radar,   Icons.Outlined.Radar),
         BottomNavItem(Screen.Paired,   "Chats",    Icons.Filled.People,  Icons.Outlined.People,  unreadMessageCount),
         BottomNavItem(Screen.CallLogs, "Calls",    Icons.Filled.History, Icons.Outlined.History, missedCallCount),
-        BottomNavItem(Screen.Settings, "Settings", Icons.Filled.Settings,Icons.Outlined.Settings)
+        BottomNavItem(Screen.Settings, "Settings", Icons.Filled.Settings, Icons.Outlined.Settings)
     )
 
     val bottomNavRoutes = setOf(
@@ -253,49 +263,98 @@ fun AppNavigation(
     Scaffold(
         bottomBar = {
             if (showBottomBar) {
-                NavigationBar {
-                    bottomNavItems.forEach { item ->
-                        val selected = currentDestination?.hierarchy?.any {
-                            val route = it.route
-                            route == item.screen.route ||
-                                    (item.screen == Screen.Paired && route?.startsWith("chat/") == true)
-                        } == true
-
-                        NavigationBarItem(
-                            selected = selected,
-                            onClick  = {
-                                navController.navigate(item.screen.route) {
-                                    popUpTo(navController.graph.findStartDestination().id) {
-                                        saveState = true
+                Column {
+                    // Active Transfers Indicator
+                    if (activeTransfers.isNotEmpty()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            onClick = {
+                                if (activeTransfers.size == 1) {
+                                    navController.navigate(
+                                        Screen.Transfer.createRoute(activeTransfers.first().id)
+                                    ) { launchSingleTop = true }
+                                } else {
+                                    navController.navigate(Screen.ActiveTransfers.route) {
+                                        launchSingleTop = true
                                     }
-                                    launchSingleTop = true
-                                    restoreState    = true
                                 }
-                            },
-                            icon = {
-                                BadgedBox(badge = {
-                                    if (item.badgeCount > 0) {
-                                        Badge {
-                                            Text(
-                                                if (item.badgeCount > 99) "99+"
-                                                else item.badgeCount.toString()
-                                            )
-                                        }
-                                    }
-                                }) {
+                            }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(
-                                        imageVector = if (selected) item.selectedIcon
-                                        else item.unselectedIcon,
-                                        contentDescription = item.label
+                                        imageVector = Icons.Default.Sync,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Text(
+                                        text = if (activeTransfers.size == 1) "File transfer in progress..."
+                                        else "${activeTransfers.size} transfers in progress...",
+                                        style = MaterialTheme.typography.bodyMedium
                                     )
                                 }
-                            },
-                            label = { Text(item.label) }
-                        )
-                    }
-                }
-            }
-        }
+                                activeTransfers.firstOrNull()?.let {
+                                    Text(
+                                        text = "${(it.progress * 100).toInt()}%",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        } // closes Surface
+                    } // closes if (activeTransfers.isNotEmpty())
+
+                    NavigationBar {
+                        bottomNavItems.forEach { item ->
+                            val selected = currentDestination?.hierarchy?.any {
+                                val route = it.route
+                                route == item.screen.route ||
+                                        (item.screen == Screen.Paired && route?.startsWith("chat/") == true)
+                            } == true
+
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = {
+                                    navController.navigate(item.screen.route) {
+                                        popUpTo(navController.graph.findStartDestination().id) {
+                                            saveState = true
+                                        }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                },
+                                icon = {
+                                    BadgedBox(badge = {
+                                        if (item.badgeCount > 0) {
+                                            Badge {
+                                                Text(
+                                                    if (item.badgeCount > 99) "99+"
+                                                    else item.badgeCount.toString()
+                                                )
+                                            }
+                                        }
+                                    }) {
+                                        Icon(
+                                            imageVector = if (selected) item.selectedIcon
+                                            else item.unselectedIcon,
+                                            contentDescription = item.label
+                                        )
+                                    }
+                                },
+                                label = { Text(item.label) }
+                            )
+                        } // closes forEach
+                    } // closes NavigationBar
+                } // closes Column
+            } // closes if (showBottomBar)
+        } // closes bottomBar lambda
     ) { paddingValues ->
         NavHost(
             navController    = navController,
@@ -347,6 +406,7 @@ fun AppNavigation(
             composable(Screen.CallLogs.route) { CallLogsScreen(navController = navController) }
             composable(Screen.Blocked.route)  { BlockedScreen(navController = navController) }
             composable(Screen.Settings.route) { SettingsScreen(navController = navController) }
+
             composable(
                 route = Screen.UserProfile.route,
                 arguments = listOf(navArgument("userId") { type = NavType.StringType })
@@ -400,6 +460,10 @@ fun AppNavigation(
                 val callId = back.arguments?.getString("callId")
                 if (callId != null) IncomingCallScreen(callId = callId, navController = navController)
             }
-        }
-    }
-}
+
+            composable(Screen.ActiveTransfers.route) {
+                com.ipphone.presentation.screens.transfer.ActiveTransfersScreen(navController = navController)
+            }
+        } // closes NavHost
+    } // closes Scaffold content lambda
+} // closes AppNavigation

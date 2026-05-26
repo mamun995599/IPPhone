@@ -53,13 +53,13 @@ class MainActivity : ComponentActivity() {
         } else {
             Timber.w("Not all permissions granted")
         }
+        checkOverlayPermission()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         requestRequiredPermissions()
-        checkOverlayPermission()
 
         setContent {
             IPPhoneTheme {

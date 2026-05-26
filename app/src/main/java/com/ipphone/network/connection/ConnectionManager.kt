@@ -281,11 +281,11 @@ class ConnectionManager @Inject constructor(
             var senderId: String? = null
 
             try {
-                input  = DataInputStream(BufferedInputStream(socket.getInputStream(), 128 * 1024))
-                output = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), 128 * 1024))
+                input  = DataInputStream(BufferedInputStream(socket.getInputStream(), 512 * 1024))
+                output = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), 512 * 1024))
                 socket.soTimeout = 10_000
-                socket.sendBufferSize    = 256 * 1024
-                socket.receiveBufferSize = 256 * 1024
+                socket.sendBufferSize    = 2 * 1024 * 1024
+                socket.receiveBufferSize = 2 * 1024 * 1024
                 socket.tcpNoDelay        = true
 
                 val lengthBytes = ByteArray(4)
@@ -551,16 +551,16 @@ class ConnectionManager @Inject constructor(
         var socket: Socket? = null
         try {
             socket = Socket()
-            socket.sendBufferSize = 256 * 1024
-            socket.receiveBufferSize = 256 * 1024
+            socket.sendBufferSize = 2 * 1024 * 1024
+            socket.receiveBufferSize = 2 * 1024 * 1024
             socket.tcpNoDelay = true
 
             Timber.d("tryConnect: $deviceId @ $ipAddress:$port")
             socket.connect(InetSocketAddress(ipAddress, port), 5_000)
             socket.soTimeout = 10_000
 
-            val input = DataInputStream(BufferedInputStream(socket.getInputStream(), 128 * 1024))
-            val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), 128 * 1024))
+            val input = DataInputStream(BufferedInputStream(socket.getInputStream(), 512 * 1024))
+            val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), 512 * 1024))
 
             // Mandatory handshake: send our Heartbeat
             val myId = preferencesManager.getDeviceUuid()
